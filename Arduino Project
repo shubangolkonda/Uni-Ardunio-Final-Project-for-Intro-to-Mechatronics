@@ -1,0 +1,341 @@
+//A=3,B=6,C=9,D=10,E=3,F=10,G=1,H=9
+
+#include <Servo.h>
+
+// variable setup
+int rPin = 4;
+int gPin = 5;
+int bPin = 6;
+int LockPin = 2;
+int UnlockPin = 3;
+int sensor_pin = 7;
+
+int servo_pin = 9;
+Servo myservo;
+
+int PotPin = A0;
+int lockState = 1;
+
+int LockButtonState = 0;
+int LastLockButtonState = 0;
+int LockButton = false;
+unsigned long LockTime = 0;
+
+int UnlockButtonState = 0;
+int LastUnlockButtonState = 0;
+int UnlockButton = false;
+unsigned long UnlockTime = 0;
+
+int lastButton = 0;
+
+int Potentiometer = 0;
+int LEDbrightness = 0;
+
+unsigned long objectGone = 0;
+bool door_open = false;
+
+//for triple Lock press
+int emergencyclickcount = 0;
+unsigned long lastemergencypress = 0;
+
+// servo control
+bool servomoving = false;     // true when servo is sweeping
+int currentangle = 90;   // current angle
+int targetangle = 90;    // where to move
+unsigned long laststepTime = 0;
+bool servoactive = false;
+
+// admin menu
+bool accessGranted = false;
+String password = "1234";
+bool adminmenuOn = false;
+String adminsubmenu = "";
+
+// state timing variables
+unsigned long A_timing = 3000;
+unsigned long C_timing = 12000;
+unsigned long D_timing = 22000;
+unsigned long F_timing = 32000;
+unsigned long H_timing = 9000;
+
+// servo speed (1 = slowest, 10 = fastest)
+int servoSpeed = 4; 
+
+//setup
+void setup() {
+  pinMode(sensor_pin, INPUT);
+  pinMode(gPin, OUTPUT);
+  pinMode(bPin, OUTPUT);
+  pinMode(rPin, OUTPUT);
+  pinMode(LockPin, INPUT);
+  pinMode(UnlockPin, INPUT);
+  pinMode(PotPin, INPUT);
+  myservo.attach(servo_pin);
+
+  Serial.begin(115200);
+  Serial.println("Enter password to unlock:");
+
+  myservo.write(90);
+  door_open = false;
+}
+
+// main loop
+void loop() {
+  int reading = digitalRead(sensor_pin);
+
+  // Lock state machine
+  if (lockState == 7) {
+    servowrite(90);   // keep door closed
+    door_open = false;
+  }
+  else if (lockState == 1) {
+    if (reading == LOW) {
+      servowrite(0);
+      door_open = true;
+      objectGone = 0;
+    } else {
+      if (door_open) {
+        if (objectGone == 0) {
+          objectGone = millis();
+        }
+        if (millis() - objectGone >= 3000) {
+          servowrite(90);
+          door_open = false;
+          objectGone = 0;
+        }
+      }
+    }
+  }
+  else if (lockState > 1) {
+    servowrite(90);
+    door_open = false;
+  }
+
+  // Lock button toggle
+  LockButtonState = digitalRead(LockPin);
+  if (LockButtonState == 1 && LastLockButtonState == 0 && lockState == 1) {
+    LockButton = !LockButton;
+    LockTime = millis();
+    lastButton = 1;
+  }
+  if (LockButtonState == 1 && LastLockButtonState == 0 && lockState > 1 && lockState < 6) {
+    unsigned long now = millis();
+    if (now - lastemergencypress <= 3000) {
+      emergencyclickcount++;
+    } else {
+      emergencyclickcount = 1;
+    }
+    lastemergencypress = now;
+
+    if (emergencyclickcount >= 3) {
+      lockState = 6;
+      LockButton = 0;
+      UnlockButton = 0;
+      emergencyclickcount = 0;
+    }
+  }
+
+  // Unlock button toggle
+  UnlockButtonState = digitalRead(UnlockPin);
+  if (UnlockButtonState == 1 && LastUnlockButtonState == 0 && lockState < 7 && lockState > 1) {
+    UnlockButton = !UnlockButton;
+    UnlockTime = millis();
+    lastButton = 2;
+  }
+  LastUnlockButtonState = UnlockButtonState;
+
+  // Lock sequence
+  if (LockButton == true && lockState < 6) {
+    if (millis() - LockTime < A_timing) lockState = 2;
+    if (millis() - LockTime > A_timing && millis() - LockTime < C_timing) lockState = 3;
+    if (millis() - LockTime > C_timing && millis() - LockTime < D_timing) lockState = 4;
+    if (millis() - LockTime > D_timing && millis() - LockTime < F_timing) lockState = 5;
+    if (millis() - LockTime > F_timing) lockState = 6;
+    if (UnlockButton == true) {
+      LockButton = 0;
+      UnlockButton = 0;
+      lockState = 1;
+    }
+  }
+
+  // Unlock sequence
+  if (UnlockButton == true && lockState > 5) {
+    if (millis() - UnlockTime < H_timing) lockState = 7;
+    if (millis() - UnlockTime > H_timing) {
+      LockButton = 0;
+      UnlockButton = 0;
+      lockState = 1;
+    }
+  }
+
+  // potentiometer setup
+  Potentiometer = analogRead(PotPin);
+  LEDbrightness = map(Potentiometer, 0, 1023, 255, 30);
+
+  // blinking red while servo is moving
+  if (servomoving) {
+    if ((millis() / 250) % 2 == 0) {
+      red(LEDbrightness);
+    } else {
+      blank();
+    }
+    updateServo();
+    return; // skip normal LED states while moving
+  }
+
+  // lock state LED output
+  if (lockState == 1 || lockState == 2) {
+    green(LEDbrightness);
+  }
+  else if (lockState == 3) {
+    if ((millis() / 83) % 2 == 0) green(LEDbrightness);
+    else blank();
+  }
+  else if (lockState == 4) {
+    yellow(LEDbrightness);
+  }
+  else if (lockState == 5) {
+    if ((millis() / 167) % 2 == 0) yellow(LEDbrightness);
+    else blank();
+  }
+  else if (lockState == 6) {
+    red(LEDbrightness);
+  }
+  else if (lockState == 7) {
+    if ((millis() / 500) % 2 == 0) red(LEDbrightness);
+    else blank();
+  }
+
+  LastLockButtonState = LockButtonState;
+
+  // Admin Menu
+  if (Serial.available() > 0) {
+    String input = Serial.readStringUntil('\n');
+    input.trim();
+
+    if (!accessGranted) {
+      if (input == password) {
+        Serial.println("Correct Password! Admin menu unlocked.");
+        accessGranted = true;
+        adminmenuOn = true;
+        showAdminMenu();
+      } else {
+        Serial.println("Access denied. Try again:");
+      }
+    }
+    else if (adminmenuOn) {
+      if (adminsubmenu == "") {
+        if (input == "A") { adminsubmenu = "A"; Serial.println("A timing: - " + String(A_timing) + " +   Enter Back to go to menu"); }
+        else if (input == "C") { adminsubmenu = "C"; Serial.println("C timing: - " + String(C_timing) + " +   Enter Back to go to menu"); }
+        else if (input == "D") { adminsubmenu = "D"; Serial.println("D timing: - " + String(D_timing) + " +   Enter Back to go to menu"); }
+        else if (input == "F") { adminsubmenu = "F"; Serial.println("F timing: - " + String(F_timing) + " +   Enter Back to go to menu"); }
+        else if (input == "H") { adminsubmenu = "H"; Serial.println("H timing: - " + String(H_timing) + " +   Enter Back to go to menu"); }
+        else if (input == "S") { adminsubmenu = "S"; Serial.println("Door Speed: - " + String(servoSpeed) + " +   Enter Back to go to menu"); }
+        else if (input == "EXIT") { adminmenuOn = false; Serial.println("Exiting admin menu"); }
+        else { Serial.println("Invalid input. Please try again."); }
+      }
+      else {
+        if (input == "+") {
+          if (adminsubmenu == "A") A_timing += 1000;
+          else if (adminsubmenu == "C") C_timing += 1000;
+          else if (adminsubmenu == "D") D_timing += 1000;
+          else if (adminsubmenu == "F") F_timing += 1000;
+          else if (adminsubmenu == "H") H_timing += 1000;
+          else if (adminsubmenu == "S" && servoSpeed < 10) servoSpeed++;
+        }
+        else if (input == "-") {
+          if (adminsubmenu == "A" && A_timing >= 2000) A_timing -= 1000;
+          else if (adminsubmenu == "C" && C_timing >= 2000) C_timing -= 1000;
+          else if (adminsubmenu == "D" && D_timing >= 2000) D_timing -= 1000;
+          else if (adminsubmenu == "F" && F_timing >= 2000) F_timing -= 1000;
+          else if (adminsubmenu == "H" && H_timing >= 2000) H_timing -= 1000;
+          else if (adminsubmenu == "S" && servoSpeed > 1) servoSpeed--;
+        }
+        else if (input == "Back") {
+          adminsubmenu = "";
+          showAdminMenu();
+          return;
+        }
+
+        if (adminsubmenu == "A") Serial.println("A timing: - " + String(A_timing) + " +   Enter Back to go to menu");
+        else if (adminsubmenu == "C") Serial.println("C timing: - " + String(C_timing) + " +   Enter Back to go to menu");
+        else if (adminsubmenu == "D") Serial.println("D timing: - " + String(D_timing) + " +   Enter Back to go to menu");
+        else if (adminsubmenu == "F") Serial.println("F timing: - " + String(F_timing) + " +   Enter Back to go to menu");
+        else if (adminsubmenu == "H") Serial.println("H timing: - " + String(H_timing) + " +   Enter Back to go to menu");
+        else if (adminsubmenu == "S") Serial.println("Door Speed: - " + String(servoSpeed) + " +   Enter Back to go to menu");
+      }
+    }
+  }
+
+  
+  updateServo();
+}
+
+//functions 
+void showAdminMenu() {
+  Serial.println("Admin Menu:");
+  Serial.println(" A = timing A");
+  Serial.println(" C = timing C");
+  Serial.println(" D = timing D");
+  Serial.println(" F = timing F");
+  Serial.println(" H = timing H");
+  Serial.println(" S = Servo Speed");
+  Serial.println(" EXIT = Exit menu");
+}
+
+void servowrite(int angle) {
+  if (angle != currentangle) {
+    targetangle = angle;
+    servoactive = true;
+    servomoving = true;
+  }
+}
+
+void updateServo() {
+  if (servoactive) {
+    unsigned long now = millis();
+    unsigned long stepinterval = map(servoSpeed, 1, 10, 20, 2); 
+
+    if (now - laststepTime >= stepinterval) {
+      laststepTime = now;
+
+      if (currentangle < targetangle) {
+        currentangle++;
+        myservo.write(currentangle);
+      } 
+      else if (currentangle > targetangle) {
+        currentangle--;
+        myservo.write(currentangle);
+      }
+
+      if (currentangle == targetangle) {
+        servoactive = false;
+        servomoving = false;
+      }
+    }
+  }
+}
+
+void green(int brightness) {
+  analogWrite(gPin, brightness);
+  analogWrite(bPin, 0);
+  analogWrite(rPin, 0);
+}
+
+void yellow(int brightness) {
+  analogWrite(gPin, brightness);
+  analogWrite(bPin, 0);
+  analogWrite(rPin, brightness);
+}
+
+void red(int brightness) {
+  analogWrite(gPin, 0);
+  analogWrite(bPin, 0);
+  analogWrite(rPin, brightness);
+}
+
+void blank() {
+  analogWrite(gPin, 0);
+  analogWrite(bPin, 0);
+  analogWrite(rPin, 0);
+}
